@@ -36,6 +36,8 @@ static long accWheel = 0;
 static float remX = 0.0f;
 static float remY = 0.0f;
 static uint32_t lastBleSendMs = 0;
+static uint32_t lastHealthCheckMs = 0;
+static uint8_t consecutiveInvalid = 0;
 static long totalX = 0;
 static long totalY = 0;
 
@@ -48,15 +50,15 @@ static bool isSafeBidirectionalGpio(int pin) {
   return true;
 }
 
-static bool initSensorForTracking() {
-  sensor.resync(400);
+static bool initSensorForTracking(uint32_t resyncMs = 400) {
+  sensor.resync(resyncMs);
   uint8_t id1 = sensor.readRegister(0x00);
   uint8_t id2 = sensor.readRegister(0x01);
   if (id1 != 0x30) {
     Serial.printf("Sensor init warning: ID=0x%02X:0x%02X (expected 0x30:0xD1)\n", id1, id2);
     return false;
   }
-  sensor.writeRegister(0x05, 0xA8);  // Disable sleep mode (clear bit 4 from 0xB8)
+  sensor.writeRegister(0x05, 0xA0);  // Disable Sleep1 (bit 4) and Sleep2 (bit 3) from 0xB8
   uint8_t mode = sensor.readRegister(0x05);
   uint8_t cfg = sensor.readRegister(0x06);
   Serial.printf("KA9 ready: ID=0x%02X:0x%02X MODE=0x%02X CFG=0x%02X\n", id1, id2, mode, cfg);
@@ -89,7 +91,7 @@ static void printHelp() {
   Serial.println("  sniff [ms]        - Passively watch SCLK/SDIO without driving");
   Serial.println("  probe             - Resync and dump registers 0x00..0x0F");
   Serial.println("  idcheck [n]       - Read ID/status/mode/squal N times");
-  Serial.println("  nosleep           - Write 0x05=0xA8 (disable sleep) and verify");
+  Serial.println("  nosleep           - Write 0x05=0xA0 (disable Sleep1+Sleep2) and verify");
   Serial.println("  read <hex>        - Read single register (e.g. `read 0x00`)");
   Serial.println("  stream            - Poll and print deltas/buttons/wheel over Serial");
   Serial.println("  stop / hiz        - Stop polling and release bus to Hi-Z");
@@ -264,9 +266,9 @@ static void handleCommand(String line) {
   } else if (line == "nosleep") {
     runMode = RunMode::Idle;
     sensor.resync(400);
-    sensor.writeRegister(0x05, 0xA8);
+    sensor.writeRegister(0x05, 0xA0);
     uint8_t mode = sensor.readRegister(0x05);
-    Serial.printf("Wrote 0x05=0xA8 -> read back 0x%02X\n", mode);
+    Serial.printf("Wrote 0x05=0xA0 -> read back 0x%02X\n", mode);
   } else if (line.startsWith("idcheck")) {
     int n = 10;
     int space = line.indexOf(' ');
@@ -383,17 +385,37 @@ void loop() {
   } else if (runMode == RunMode::BleHid) {
     if (connected) {
       Ka8Sensor::MotionSample m = sensor.readMotion();
-      if (m.valid() && m.moved()) {
-        int dx = 0;
-        int dy = 0;
-        transformDeltas(m.dx, m.dy, dx, dy);
-        accX += dx;
-        accY += dy;
+      if (!m.valid()) {
+        if (consecutiveInvalid < 255) ++consecutiveInvalid;
+      } else {
+        consecutiveInvalid = 0;
+        if (m.moved()) {
+          int dx = 0;
+          int dy = 0;
+          transformDeltas(m.dx, m.dy, dx, dy);
+          accX += dx;
+          accY += dy;
+        }
       }
       accWheel += wheel;
 
-      bool btnChanged = (buttons != lastButtons);
       uint32_t now = millis();
+      if (consecutiveInvalid >= 5 || (now - lastHealthCheckMs >= 500)) {
+        lastHealthCheckMs = now;
+        uint8_t id1 = sensor.readRegister(0x00);
+        uint8_t mode = sensor.readRegister(0x05);
+        if (consecutiveInvalid >= 5 || id1 != 0x30 || mode != 0xA0) {
+          consecutiveInvalid = 0;
+          if (id1 != 0x30) {
+            Serial.printf("KA9 watchdog: ID=0x%02X MODE=0x%02X, resyncing...\n", id1, mode);
+            initSensorForTracking(400);
+          } else {
+            sensor.writeRegister(0x05, 0xA0);
+          }
+        }
+      }
+
+      bool btnChanged = (buttons != lastButtons);
       if (btnChanged || now - lastBleSendMs >= 12 || abs(accX) >= 100 || abs(accY) >= 100) {
         lastButtons = buttons;
         lastBleSendMs = now;
