@@ -114,6 +114,7 @@ private:
 
   volatile uint8_t prevEncState_ = 0;
   volatile int32_t encSteps_ = 0;
+  volatile int64_t lastEdgeUs_ = 0;
   portMUX_TYPE isrMux_ = portMUX_INITIALIZER_UNLOCKED;
 
   static MouseInputs* instance_;
