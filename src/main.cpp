@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include "ble_mouse_hid.h"
 #include "ka8_sensor.h"
+#include "mouse_config.h"
 #include "mouse_inputs.h"
 
 // Default pins for ESP32-WROOM DevKit / LOLIN32 Lite (change sensor pins via `pins <sclk> <sdio>`).
@@ -17,16 +18,16 @@ static constexpr int PIN_WHEEL_B = 33;
 static Ka8Sensor sensor(DEFAULT_SCLK_PIN, DEFAULT_SDIO_PIN);
 static BleMouseHid bleMouse("KA9 BLE Mouse");
 static MouseInputs inputs(PIN_BTN_LEFT, PIN_BTN_RIGHT, PIN_BTN_MIDDLE, PIN_WHEEL_A, PIN_WHEEL_B);
+static MouseConfig cfg;
 
 enum class RunMode { Idle, StreamSerial, BleHid };
 static RunMode runMode = RunMode::BleHid;
 
-static bool invertX = false;
-static bool invertY = false;
-static bool swapXY = true;
-static bool invertWheel = false;
+static bool bleUnlocked = false;
 static bool bleDebug = false;
-static float motionScale = 1.0f;
+static uint8_t cachedId1 = 0;
+static uint8_t cachedId2 = 0;
+static uint8_t cachedSqual = 0;
 
 static bool lastBleConnected = false;
 static uint8_t lastButtons = 0;
@@ -50,43 +51,72 @@ static bool isSafeBidirectionalGpio(int pin) {
   return true;
 }
 
+static void publishBleState(bool notifyClient = true) {
+  char json[200];
+  cfg.toJson(json, sizeof(json), bleUnlocked, cachedId1, cachedId2, cachedSqual);
+  bleMouse.publishConfigState(json, notifyClient);
+}
+
+static void applyConfigToHardware(bool forceResync = false) {
+  inputs.setStepsPerDetent(static_cast<int8_t>(cfg.wheelDiv));
+  if (forceResync) {
+    sensor.resync(400);
+  }
+  cachedId1 = sensor.readRegister(0x00);
+  cachedId2 = sensor.readRegister(0x01);
+  if (cachedId1 == 0x30) {
+    uint8_t modeVal = cfg.noSleep ? 0xA0 : 0xB8;
+    sensor.writeRegister(0x05, modeVal);
+    uint8_t reg06 = sensor.readRegister(0x06);
+    uint8_t next06 = static_cast<uint8_t>((reg06 & 0xF8) | (cfg.cpiIndex & 0x07));
+    sensor.writeRegister(0x06, next06);
+    cachedSqual = sensor.readRegister(0x07);
+  }
+  publishBleState(true);
+}
+
 static bool initSensorForTracking(uint32_t resyncMs = 400) {
   sensor.resync(resyncMs);
-  uint8_t id1 = sensor.readRegister(0x00);
-  uint8_t id2 = sensor.readRegister(0x01);
-  if (id1 != 0x30) {
-    Serial.printf("Sensor init warning: ID=0x%02X:0x%02X (expected 0x30:0xD1)\n", id1, id2);
+  cachedId1 = sensor.readRegister(0x00);
+  cachedId2 = sensor.readRegister(0x01);
+  if (cachedId1 != 0x30) {
+    Serial.printf("Sensor init warning: ID=0x%02X:0x%02X (expected 0x30:0xD1)\n", cachedId1, cachedId2);
+    publishBleState(true);
     return false;
   }
-  sensor.writeRegister(0x05, 0xA0);  // Disable Sleep1 (bit 4) and Sleep2 (bit 3) from 0xB8
+  applyConfigToHardware(false);
   uint8_t mode = sensor.readRegister(0x05);
-  uint8_t cfg = sensor.readRegister(0x06);
-  Serial.printf("KA9 ready: ID=0x%02X:0x%02X MODE=0x%02X CFG=0x%02X\n", id1, id2, mode, cfg);
+  uint8_t reg06 = sensor.readRegister(0x06);
+  Serial.printf("KA9 ready: ID=0x%02X:0x%02X MODE=0x%02X CFG=0x%02X\n",
+                cachedId1, cachedId2, mode, reg06);
   return true;
 }
 
 static void printHelp() {
   Serial.println();
   Serial.println("=== KA9 BLE Optical Mouse (ESP32) ===");
-  Serial.printf("Sensor: SCLK=GPIO%d SDIO=GPIO19(cur=%d) | Buttons L=%d R=%d M=%d | Wheel A=%d B=%d\n",
+  Serial.printf("Sensor: SCLK=GPIO%d SDIO=GPIO%d | Buttons L=%d R=%d M=%d | Wheel A=%d B=%d\n",
                 sensor.sclkPin(), sensor.sdioPin(),
                 PIN_BTN_LEFT, PIN_BTN_RIGHT, PIN_BTN_MIDDLE, PIN_WHEEL_A, PIN_WHEEL_B);
-  Serial.printf("BLE: %s | Mode: %s | Axes: invertX=%d invertY=%d swapXY=%d invertW=%d scale=%.2f wheeldiv=%d bledbg=%d\n",
+  Serial.printf("BLE: %s (cfg=%s) | Mode: %s | ix=%d iy=%d sw=%d iw=%d sc=%.2f cpi=%u wd=%u pm=%u bm=%u ns=%d\n",
                 bleMouse.isConnected() ? "CONNECTED" : "advertising",
+                bleUnlocked ? "UNLOCKED" : "locked",
                 runMode == RunMode::BleHid         ? "ble"
                 : runMode == RunMode::StreamSerial ? "stream"
                                                    : "idle/Hi-Z",
-                invertX, invertY, swapXY, invertWheel, motionScale, inputs.stepsPerDetent(), bleDebug);
+                cfg.invertX, cfg.invertY, cfg.swapXY, cfg.invertWheel,
+                cfg.motionScale, cfg.cpiIndex, cfg.wheelDiv, cfg.pollMs, cfg.bleIntervalMs, cfg.noSleep);
   Serial.println("Commands:");
   Serial.println("  help              - Show this help");
   Serial.println("  ble on / ble off  - Enable/disable BLE HID mouse polling");
   Serial.println("  bledbg            - Toggle printing BLE deltas/buttons/wheel over Serial");
   Serial.println("  inputs            - Print raw button and scroll encoder pin states");
-  Serial.println("  invert x|y|w      - Toggle X, Y, or Wheel inversion");
-  Serial.println("  swap              - Toggle X/Y axis swap");
-  Serial.println("  scale <f>         - Set sensitivity scale (e.g. `scale 0.5`)");
-  Serial.println("  wheeldiv <1..4>   - Set encoder transitions per scroll detent (default 2)");
-  Serial.println("  cpi <0..6>        - Set PAW3204 CPI index (0=400..4=1000..6=1600)");
+  Serial.println("  invert x|y|w      - Toggle X, Y, or Wheel inversion (saved to NVS)");
+  Serial.println("  swap              - Toggle X/Y axis swap (saved to NVS)");
+  Serial.println("  scale <f>         - Set sensitivity scale 0.05..5.0 (saved to NVS)");
+  Serial.println("  wheeldiv <1..4>   - Set encoder transitions per detent (saved to NVS)");
+  Serial.println("  cpi <0..6>        - Set PAW3204 CPI index 0..6 (saved to NVS)");
+  Serial.println("  pass <newpass>    - Change mouse BLE config password (4..32 chars)");
   Serial.println("  pins <clk> <dio>  - Set SCLK and SDIO GPIOs (returns to Hi-Z)");
   Serial.println("  sniff [ms]        - Passively watch SCLK/SDIO without driving");
   Serial.println("  probe             - Resync and dump registers 0x00..0x0F");
@@ -164,17 +194,17 @@ static void runIdCheck(int count) {
 }
 
 static void transformDeltas(int8_t rawDx, int8_t rawDy, int& outDx, int& outDy) {
-  int dx = swapXY ? rawDy : rawDx;
-  int dy = swapXY ? rawDx : rawDy;
-  if (invertX) dx = -dx;
-  if (invertY) dy = -dy;
+  int dx = cfg.swapXY ? rawDy : rawDx;
+  int dy = cfg.swapXY ? rawDx : rawDy;
+  if (cfg.invertX) dx = -dx;
+  if (cfg.invertY) dy = -dy;
   outDx = dx;
   outDy = dy;
 }
 
 static void flushBleReport(uint8_t buttons, bool forceSend) {
-  remX += static_cast<float>(accX) * motionScale;
-  remY += static_cast<float>(accY) * motionScale;
+  remX += static_cast<float>(accX) * cfg.motionScale;
+  remY += static_cast<float>(accY) * cfg.motionScale;
   accX = 0;
   accY = 0;
 
@@ -193,6 +223,123 @@ static void flushBleReport(uint8_t buttons, bool forceSend) {
   if (bleDebug) {
     Serial.printf("BLE tx: btn=0x%02X dx=%4d dy=%4d wheel=%4d\n", buttons, pktX, pktY, pktW);
   }
+}
+
+static bool applyKvSetting(const String& key, const String& val) {
+  if (key == "ix") {
+    cfg.invertX = (val.toInt() != 0);
+  } else if (key == "iy") {
+    cfg.invertY = (val.toInt() != 0);
+  } else if (key == "sw") {
+    cfg.swapXY = (val.toInt() != 0);
+  } else if (key == "iw") {
+    cfg.invertWheel = (val.toInt() != 0);
+  } else if (key == "sc") {
+    cfg.motionScale = constrain(val.toFloat(), 0.05f, 5.0f);
+    remX = remY = 0.0f;
+  } else if (key == "cpi") {
+    cfg.cpiIndex = static_cast<uint8_t>(constrain(val.toInt(), 0, 6));
+  } else if (key == "wd") {
+    cfg.wheelDiv = static_cast<uint8_t>(constrain(val.toInt(), 1, 4));
+  } else if (key == "pm") {
+    cfg.pollMs = static_cast<uint8_t>(constrain(val.toInt(), 1, 20));
+  } else if (key == "bm") {
+    cfg.bleIntervalMs = static_cast<uint8_t>(constrain(val.toInt(), 5, 50));
+  } else if (key == "ns") {
+    cfg.noSleep = (val.toInt() != 0);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+static void handleBleConfigCommand(String cmd) {
+  cmd.trim();
+  if (cmd.isEmpty()) return;
+
+  if (cmd == "REFRESH") {
+    if (cachedId1 == 0x30) {
+      cachedSqual = sensor.readRegister(0x07);
+    }
+    publishBleState(true);
+    bleMouse.publishConfigReply("OK:REFRESHED", true);
+    return;
+  }
+
+  if (cmd == "LOCK") {
+    bleUnlocked = false;
+    publishBleState(true);
+    bleMouse.publishConfigReply("OK:LOCKED", true);
+    return;
+  }
+
+  if (cmd.startsWith("UNLOCK ")) {
+    String pw = cmd.substring(7);
+    if (cfg.verifyPassword(pw.c_str())) {
+      bleUnlocked = true;
+      publishBleState(true);
+      bleMouse.publishConfigReply("OK:UNLOCKED", true);
+    } else {
+      bleUnlocked = false;
+      publishBleState(true);
+      bleMouse.publishConfigReply("ERR:BAD_PASSWORD", true);
+    }
+    return;
+  }
+
+  if (!bleUnlocked) {
+    bleMouse.publishConfigReply("ERR:LOCKED", true);
+    return;
+  }
+
+  if (cmd.startsWith("SETPASS ")) {
+    String nextPw = cmd.substring(8);
+    if (cfg.setPassword(nextPw.c_str())) {
+      bleMouse.publishConfigReply("OK:PASS_UPDATED", true);
+    } else {
+      bleMouse.publishConfigReply("ERR:INVALID_PASS_LEN", true);
+    }
+    return;
+  }
+
+  if (cmd == "RESET") {
+    cfg.resetDefaults();
+    remX = remY = 0.0f;
+    applyConfigToHardware(false);
+    bleMouse.publishConfigReply("OK:RESET", true);
+    return;
+  }
+
+  if (cmd.startsWith("SET ")) {
+    String body = cmd.substring(4);
+    int applied = 0;
+    int start = 0;
+    while (start < static_cast<int>(body.length())) {
+      int sep = body.indexOf(',', start);
+      if (sep < 0) sep = body.length();
+      String pair = body.substring(start, sep);
+      pair.trim();
+      int eq = pair.indexOf('=');
+      if (eq > 0) {
+        String key = pair.substring(0, eq);
+        String val = pair.substring(eq + 1);
+        key.trim();
+        val.trim();
+        if (applyKvSetting(key, val)) ++applied;
+      }
+      start = sep + 1;
+    }
+    if (applied > 0) {
+      cfg.save();
+      applyConfigToHardware(false);
+      bleMouse.publishConfigReply("OK:SAVED", true);
+    } else {
+      bleMouse.publishConfigReply("ERR:NO_VALID_KEYS", true);
+    }
+    return;
+  }
+
+  bleMouse.publishConfigReply("ERR:UNKNOWN_CMD", true);
 }
 
 static void handleCommand(String line) {
@@ -221,30 +368,43 @@ static void handleCommand(String line) {
     bleDebug = !bleDebug;
     Serial.printf("bleDebug=%d\n", bleDebug);
   } else if (line == "invert x") {
-    invertX = !invertX;
-    Serial.printf("invertX=%d\n", invertX);
+    cfg.invertX = !cfg.invertX;
+    cfg.save();
+    publishBleState(true);
+    Serial.printf("invertX=%d\n", cfg.invertX);
   } else if (line == "invert y") {
-    invertY = !invertY;
-    Serial.printf("invertY=%d\n", invertY);
+    cfg.invertY = !cfg.invertY;
+    cfg.save();
+    publishBleState(true);
+    Serial.printf("invertY=%d\n", cfg.invertY);
   } else if (line == "invert w" || line == "invert wheel") {
-    invertWheel = !invertWheel;
-    Serial.printf("invertWheel=%d\n", invertWheel);
+    cfg.invertWheel = !cfg.invertWheel;
+    cfg.save();
+    publishBleState(true);
+    Serial.printf("invertWheel=%d\n", cfg.invertWheel);
   } else if (line == "swap") {
-    swapXY = !swapXY;
-    Serial.printf("swapXY=%d\n", swapXY);
+    cfg.swapXY = !cfg.swapXY;
+    cfg.save();
+    publishBleState(true);
+    Serial.printf("swapXY=%d\n", cfg.swapXY);
   } else if (line.startsWith("scale ")) {
     float val = line.substring(6).toFloat();
-    if (val > 0.05f && val <= 5.0f) {
-      motionScale = val;
+    if (val >= 0.05f && val <= 5.0f) {
+      cfg.motionScale = val;
       remX = remY = 0.0f;
-      Serial.printf("motionScale=%.2f\n", motionScale);
+      cfg.save();
+      publishBleState(true);
+      Serial.printf("motionScale=%.2f\n", cfg.motionScale);
     } else {
       Serial.println("Usage: scale <0.05..5.0>");
     }
   } else if (line.startsWith("wheeldiv ")) {
     int div = line.substring(9).toInt();
     if (div >= 1 && div <= 4) {
-      inputs.setStepsPerDetent(static_cast<int8_t>(div));
+      cfg.wheelDiv = static_cast<uint8_t>(div);
+      cfg.save();
+      inputs.setStepsPerDetent(static_cast<int8_t>(cfg.wheelDiv));
+      publishBleState(true);
       Serial.printf("wheeldiv=%d\n", inputs.stepsPerDetent());
     } else {
       Serial.println("Usage: wheeldiv <1..4>");
@@ -252,22 +412,30 @@ static void handleCommand(String line) {
   } else if (line.startsWith("cpi ")) {
     int idx = line.substring(4).toInt();
     if (idx >= 0 && idx <= 6) {
-      sensor.resync(50);
-      uint8_t cfg = sensor.readRegister(0x06);
-      uint8_t nextCfg = static_cast<uint8_t>((cfg & 0xF8) | (idx & 0x07));
-      sensor.writeRegister(0x06, nextCfg);
-      uint8_t readBack = sensor.readRegister(0x06);
-      Serial.printf("CPI index=%d -> 0x06=0x%02X\n", idx, readBack);
+      cfg.cpiIndex = static_cast<uint8_t>(idx);
+      cfg.save();
+      applyConfigToHardware(false);
+      Serial.printf("CPI index=%d -> 0x06=0x%02X\n", idx, sensor.readRegister(0x06));
     } else {
       Serial.println("Usage: cpi <0..6>");
+    }
+  } else if (line.startsWith("pass ")) {
+    String pw = line.substring(5);
+    if (cfg.setPassword(pw.c_str())) {
+      Serial.println("Password updated in NVS.");
+    } else {
+      Serial.println("Usage: pass <4..32 chars>");
     }
   } else if (line == "probe") {
     runProbe();
   } else if (line == "nosleep") {
     runMode = RunMode::Idle;
+    cfg.noSleep = true;
+    cfg.save();
     sensor.resync(400);
     sensor.writeRegister(0x05, 0xA0);
     uint8_t mode = sensor.readRegister(0x05);
+    publishBleState(true);
     Serial.printf("Wrote 0x05=0xA0 -> read back 0x%02X\n", mode);
   } else if (line.startsWith("idcheck")) {
     int n = 10;
@@ -325,6 +493,8 @@ void setup() {
   digitalWrite(LED_BUILTIN, HIGH);
 #endif
 
+  cfg.load();
+  inputs.setStepsPerDetent(static_cast<int8_t>(cfg.wheelDiv));
   inputs.begin();
   lastButtons = inputs.updateButtons();
 
@@ -349,21 +519,29 @@ void loop() {
     }
   }
 
+  String bleCmd;
+  if (bleMouse.takePendingCommand(bleCmd)) {
+    handleBleConfigCommand(bleCmd);
+  }
+
   bool connected = bleMouse.isConnected();
   if (connected != lastBleConnected) {
     lastBleConnected = connected;
+    bleUnlocked = false;  // Always re-lock config on connect/disconnect
     accX = accY = accWheel = 0;
     remX = remY = 0.0f;
     lastButtons = inputs.updateButtons();
     Serial.printf("BLE %s\n", connected ? "connected to host!" : "disconnected, advertising...");
     if (connected && runMode == RunMode::BleHid) {
       initSensorForTracking();
+    } else {
+      publishBleState(false);
     }
   }
 
   uint8_t buttons = inputs.updateButtons();
   int8_t wheel = inputs.takeWheelDetents();
-  if (invertWheel) wheel = static_cast<int8_t>(-wheel);
+  if (cfg.invertWheel) wheel = static_cast<int8_t>(-wheel);
 
   if (runMode == RunMode::StreamSerial) {
     Ka8Sensor::MotionSample m = sensor.readMotion();
@@ -400,28 +578,29 @@ void loop() {
       accWheel += wheel;
 
       uint32_t now = millis();
+      uint8_t targetMode = cfg.noSleep ? 0xA0 : 0xB8;
       if (consecutiveInvalid >= 5 || (now - lastHealthCheckMs >= 500)) {
         lastHealthCheckMs = now;
-        uint8_t id1 = sensor.readRegister(0x00);
+        cachedId1 = sensor.readRegister(0x00);
         uint8_t mode = sensor.readRegister(0x05);
-        if (consecutiveInvalid >= 5 || id1 != 0x30 || mode != 0xA0) {
+        if (consecutiveInvalid >= 5 || cachedId1 != 0x30 || mode != targetMode) {
           consecutiveInvalid = 0;
-          if (id1 != 0x30) {
-            Serial.printf("KA9 watchdog: ID=0x%02X MODE=0x%02X, resyncing...\n", id1, mode);
+          if (cachedId1 != 0x30) {
+            Serial.printf("KA9 watchdog: ID=0x%02X MODE=0x%02X, resyncing...\n", cachedId1, mode);
             initSensorForTracking(400);
           } else {
-            sensor.writeRegister(0x05, 0xA0);
+            sensor.writeRegister(0x05, targetMode);
           }
         }
       }
 
       bool btnChanged = (buttons != lastButtons);
-      if (btnChanged || now - lastBleSendMs >= 12 || abs(accX) >= 100 || abs(accY) >= 100) {
+      if (btnChanged || now - lastBleSendMs >= cfg.bleIntervalMs || abs(accX) >= 100 || abs(accY) >= 100) {
         lastButtons = buttons;
         lastBleSendMs = now;
         flushBleReport(buttons, btnChanged);
       }
-      delay(3);
+      delay(cfg.pollMs);
     } else {
       lastButtons = buttons;
       delay(50);

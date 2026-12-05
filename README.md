@@ -120,8 +120,10 @@ KA9_mouse/
 │   └── KA8_reference.md     # KA8 / PAW3204 datasheet & KA9 register notes
 ├── include/
 │   ├── ka8_sensor.h         # Interrupt-safe 2-wire serial driver (Ka8Sensor)
+│   ├── mouse_config.h       # NVS persistent settings & password lock (MouseConfig)
 │   ├── mouse_inputs.h       # Debounced clicks + ISR quadrature scroll wheel (MouseInputs)
-│   └── ble_mouse_hid.h      # ESP32 Bluedroid BLE HID mouse wrapper (BleMouseHid)
+│   └── ble_mouse_hid.h      # ESP32 Bluedroid BLE HID + Config GATT service (BleMouseHid)
+├── pc-configurator/         # Wails (Go + BlueZ D-Bus) desktop configurator app
 └── src/
     └── main.cpp             # BLE HID loop, axis mapping, and interactive serial CLI
 ```
@@ -189,3 +191,20 @@ Connect at `115200` baud (`LF` line endings):
 - **`monitor_rts = 0` / `monitor_dtr = 0`:** Configured in `platformio.ini` so opening `pio device monitor` on CP2102 DevKits does not hold `EN`/`GPIO0` in reset.
 - **`0xF8`/`0xFF`/`0x80` on odd register addresses and `0x00` on even ones:** Indicates `SDIO` is floating (mouse battery off, sleep mode active, or loose `SDIO`/`SCLK`/`GND` jumper wire).
 - **`SQUAL=0x00` during `idcheck`:** Sensor is lifted or over a featureless/reflective surface; place it on textured paper or a desk to track.
+
+---
+
+## 10. Wails PC Configurator (`pc-configurator/`)
+
+A desktop app built with **Wails v2** (`Go` + `BlueZ D-Bus` + HTML/JS) lets you configure all mouse parameters over Bluetooth without USB:
+- **GATT Service:** `7b3e0001-8c4a-4b1e-9d2f-4b9a8e1c0001` (State `...0002`, Command `...0003`, Reply `...0004`)
+- **Password Lock:** Changes require unlocking with the mouse password (default: `ka9mouse`; auto-locks on BLE disconnect; changeable once unlocked).
+- **Persistent Storage:** All settings (`swapXY`, `invertX`, `invertY`, `invertWheel`, `motionScale`, `cpiIndex`, `wheelDiv`, `pollMs`, `bleIntervalMs`, `noSleep`, and password) are saved in ESP32 NVS (`Preferences`).
+
+Run the prebuilt binary or rebuild from `pc-configurator/`:
+```bash
+cd pc-configurator
+./build/bin/pc-configurator
+# or rebuild:
+wails build -tags webkit2_41
+```
