@@ -1,0 +1,15 @@
+{
+  "uuid": "ka9-mouse@fred.local",
+  "name": "KA9 Mouse Quick Settings",
+  "description": "Quick Settings tile for KA9 BLE Mouse connection status and settings launcher.",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "version": 1,
+  "url": "https://github.com/Bafredo/2.4Ghz-to-BLE"
+}

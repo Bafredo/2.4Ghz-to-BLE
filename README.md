@@ -57,11 +57,18 @@ Probing the KA9 over `SCLK`/`SDIO` yielded:
 
 ### ESP32 Connections (`esp32dev` / `lolin32_lite`)
 
-| ESP32 Pin | KA9 Sensor Pin | Signal |
+| ESP32 Pin | KA9 / Mouse Hardware Pin | Signal |
 | :--- | :--- | :--- |
-| **GPIO 18** | **Pin 4** | `SCLK` (ESP32 output → sensor input) |
-| **GPIO 19** | **Pin 3** | `SDIO` (bidirectional open/tri-state I/O) |
-| **GND** | **Pin 6** | Common ground reference |
+| **GPIO 18** | KA9 **Pin 4** | `SCLK` (ESP32 output → sensor input) |
+| **GPIO 19** | KA9 **Pin 3** | `SDIO` (bidirectional open/tri-state I/O) |
+| **GPIO 25** | Left click switch | Active-low (`INPUT_PULLUP`, other lead → `GND`) |
+| **GPIO 26** | Right click switch | Active-low (`INPUT_PULLUP`, other lead → `GND`) |
+| **GPIO 27** | Scroll wheel click (Middle) | Active-low (`INPUT_PULLUP`, other lead → `GND`) |
+| **GPIO 32** | Scroll encoder **Lead A** | Quadrature A (`INPUT_PULLUP`, common pin → `GND`) |
+| **GPIO 33** | Scroll encoder **Lead B** | Quadrature B (`INPUT_PULLUP`, common pin → `GND`) |
+| **GND** | KA9 **Pin 6** + switch/encoder commons | Common ground reference |
+
+> **Why `GPIO 25, 26, 27, 32, 33`?** On ESP32, `GPIO 34–39` are input-only and **lack internal pull-up resistors**. `GPIO 25, 26, 27, 32, 33` all have internal `INPUT_PULLUP` and no boot-strapping conflicts.
 
 ### Safety Rules
 1. **Isolate the original 2.4 GHz controller IC first:** In this build, the original controller IC was completely desoldered/removed from the mouse PCB so it cannot contend with the ESP32 on `SCLK`/`SDIO`.
@@ -113,7 +120,10 @@ KA9_mouse/
 │   └── KA8_reference.md     # KA8 / PAW3204 datasheet & KA9 register notes
 ├── include/
 │   ├── ka8_sensor.h         # Interrupt-safe 2-wire serial driver (Ka8Sensor)
-│   └── ble_mouse_hid.h      # ESP32 Bluedroid BLE HID mouse wrapper (BleMouseHid)
+│   ├── mouse_config.h       # NVS persistent settings & password lock (MouseConfig)
+│   ├── mouse_inputs.h       # Debounced clicks + ISR quadrature scroll wheel (MouseInputs)
+│   └── ble_mouse_hid.h      # ESP32 Bluedroid BLE HID + Config GATT service (BleMouseHid)
+├── pc-configurator/         # Wails (Go + BlueZ D-Bus) desktop configurator app
 └── src/
     └── main.cpp             # BLE HID loop, axis mapping, and interactive serial CLI
 ```
@@ -155,10 +165,12 @@ Connect at `115200` baud (`LF` line endings):
 | :--- | :--- |
 | `help` | Print current pins, BLE state, axis flags, and command list |
 | `ble on` / `ble off` | Re-initialize sensor and enable BLE HID mode, or halt in Hi-Z |
-| `bledbg` | Toggle printing transmitted `BLE tx: dx=... dy=...` packets |
-| `invert x` / `invert y` | Toggle X or Y axis sign inversion |
+| `bledbg` | Toggle printing transmitted `BLE tx: btn=... dx=... dy=... wheel=...` packets |
+| `inputs` | Print raw GPIO levels for Left/Right/Middle buttons and Wheel A/B |
+| `invert x` / `invert y` / `invert w` | Toggle X, Y, or Scroll Wheel direction inversion |
 | `swap` | Toggle swapping X and Y axes |
 | `scale <f>` | Set fractional sensitivity multiplier (`0.05..5.0`, default `1.00`) |
+| `wheeldiv <1..4>` | Set quadrature transitions per scroll detent (default `2`) |
 | `cpi <0..6>` | Write PAW3204 `CPI[2:0]` to register `0x06` (`0`=400, `1`=500, `2`=600, `3`=800, `4`=1000, `5`=1200, `6`=1600) |
 | `pins <clk> <dio>` | Reassign `SCLK` and `SDIO` GPIOs at runtime (returns bus to Hi-Z) |
 | `sniff [ms]` | Passively monitor `SCLK`/`SDIO` edges without driving either pin |
@@ -179,3 +191,18 @@ Connect at `115200` baud (`LF` line endings):
 - **`monitor_rts = 0` / `monitor_dtr = 0`:** Configured in `platformio.ini` so opening `pio device monitor` on CP2102 DevKits does not hold `EN`/`GPIO0` in reset.
 - **`0xF8`/`0xFF`/`0x80` on odd register addresses and `0x00` on even ones:** Indicates `SDIO` is floating (mouse battery off, sleep mode active, or loose `SDIO`/`SCLK`/`GND` jumper wire).
 - **`SQUAL=0x00` during `idcheck`:** Sensor is lifted or over a featureless/reflective surface; place it on textured paper or a desk to track.
+
+---
+
+## 10. Wails PC Configurator (`pc-configurator/`)
+
+A desktop app built with **Wails v2** (`Go` + `BlueZ D-Bus` + HTML/JS) lets you configure all mouse parameters over Bluetooth without USB:
+- **GATT Service:** `7b3e0001-8c4a-4b1e-9d2f-4b9a8e1c0001` (State `...0002`, Command `...0003`, Reply `...0004`)
+- **Persistent Storage:** All settings (`swapXY`, `invertX`, `invertY`, `invertWheel`, `motionScale`, `cpiIndex`, `wheelDiv`, `pollMs`, `bleIntervalMs`, and `noSleep`) are saved in ESP32 NVS (`Preferences`).
+
+Run, rebuild, or install the GNOME Settings / app launcher entry from `pc-configurator/`:
+```bash
+cd pc-configurator
+wails build -tags webkit2_41
+./install-desktop.sh
+```

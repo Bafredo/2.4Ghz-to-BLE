@@ -8,16 +8,21 @@
 #include <BLEServer.h>
 
 /**
- * Minimal BLE HID Mouse implementation using ESP32's built-in Bluedroid stack.
+ * BLE HID Mouse + KA9-specific GATT Configuration Service.
  *
- * Report ID 1 payload (4 bytes):
+ * HID Report ID 1 payload (4 bytes):
  *   [0] buttons (bit0=Left, bit1=Right, bit2=Middle)
  *   [1] delta X (-127..127)
  *   [2] delta Y (-127..127)
  *   [3] wheel   (-127..127)
  */
-class BleMouseHid : public BLEServerCallbacks {
+class BleMouseHid : public BLEServerCallbacks, public BLECharacteristicCallbacks {
 public:
+  static constexpr const char* CFG_SERVICE_UUID = "7b3e0001-8c4a-4b1e-9d2f-4b9a8e1c0001";
+  static constexpr const char* CFG_STATE_UUID   = "7b3e0002-8c4a-4b1e-9d2f-4b9a8e1c0001";
+  static constexpr const char* CFG_CMD_UUID     = "7b3e0003-8c4a-4b1e-9d2f-4b9a8e1c0001";
+  static constexpr const char* CFG_REPLY_UUID   = "7b3e0004-8c4a-4b1e-9d2f-4b9a8e1c0001";
+
   explicit BleMouseHid(const char* deviceName = "KA9 BLE Mouse")
       : deviceName_(deviceName) {}
 
@@ -75,6 +80,26 @@ public:
     hid_->startServices();
     hid_->setBatteryLevel(100);
 
+    // Custom KA9 configuration GATT service.
+    BLEService* cfgService = server->createService(BLEUUID(CFG_SERVICE_UUID), 12);
+    cfgStateChar_ = cfgService->createCharacteristic(
+        CFG_STATE_UUID,
+        BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+    cfgStateChar_->addDescriptor(new BLE2902());
+    cfgStateChar_->setValue("{}");
+
+    cfgCmdChar_ = cfgService->createCharacteristic(
+        CFG_CMD_UUID,
+        BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+    cfgCmdChar_->setCallbacks(this);
+
+    cfgReplyChar_ = cfgService->createCharacteristic(
+        CFG_REPLY_UUID,
+        BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+    cfgReplyChar_->addDescriptor(new BLE2902());
+    cfgReplyChar_->setValue("OK:READY");
+    cfgService->start();
+
     BLEAdvertising* advertising = BLEDevice::getAdvertising();
     advertising->setAppearance(HID_MOUSE);
     advertising->addServiceUUID(hid_->hidService()->getUUID());
@@ -99,6 +124,35 @@ public:
     inputReport_->notify();
   }
 
+  void publishConfigState(const char* json, bool notifyClient = true) {
+    if (cfgStateChar_ == nullptr) return;
+    cfgStateChar_->setValue(reinterpret_cast<uint8_t*>(const_cast<char*>(json)), strlen(json));
+    if (notifyClient && connected_) {
+      cfgStateChar_->notify();
+    }
+  }
+
+  void publishConfigReply(const char* reply, bool notifyClient = true) {
+    if (cfgReplyChar_ == nullptr) return;
+    cfgReplyChar_->setValue(reinterpret_cast<uint8_t*>(const_cast<char*>(reply)), strlen(reply));
+    if (notifyClient && connected_) {
+      cfgReplyChar_->notify();
+    }
+  }
+
+  bool takePendingCommand(String& outCmd) {
+    bool has = false;
+    portENTER_CRITICAL(&cmdMux_);
+    if (hasPendingCmd_) {
+      outCmd = pendingCmd_;
+      pendingCmd_ = "";
+      hasPendingCmd_ = false;
+      has = true;
+    }
+    portEXIT_CRITICAL(&cmdMux_);
+    return has;
+  }
+
   void onConnect(BLEServer* /*server*/) override {
     connected_ = true;
   }
@@ -114,10 +168,27 @@ public:
     BLEDevice::startAdvertising();
   }
 
+  void onWrite(BLECharacteristic* pCharacteristic) override {
+    if (pCharacteristic != cfgCmdChar_) return;
+    std::string val = pCharacteristic->getValue();
+    if (val.empty() || val.size() > 160) return;
+    portENTER_CRITICAL(&cmdMux_);
+    pendingCmd_ = String(val.c_str());
+    hasPendingCmd_ = true;
+    portEXIT_CRITICAL(&cmdMux_);
+  }
+
 private:
   const char* deviceName_;
   BLEHIDDevice* hid_ = nullptr;
   BLECharacteristic* inputReport_ = nullptr;
+  BLECharacteristic* cfgStateChar_ = nullptr;
+  BLECharacteristic* cfgCmdChar_ = nullptr;
+  BLECharacteristic* cfgReplyChar_ = nullptr;
   bool started_ = false;
   volatile bool connected_ = false;
+
+  portMUX_TYPE cmdMux_ = portMUX_INITIALIZER_UNLOCKED;
+  String pendingCmd_;
+  bool hasPendingCmd_ = false;
 };
