@@ -19,7 +19,6 @@ const (
 )
 
 type MouseState struct {
-	Locked        bool    `json:"locked"`
 	SensorID      string  `json:"id"`
 	Squal         uint8   `json:"squal"`
 	InvertX       int     `json:"ix"`

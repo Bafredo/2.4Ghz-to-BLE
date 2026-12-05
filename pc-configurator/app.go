@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"strings"
 )
 
 type SettingsPayload struct {
@@ -41,18 +40,6 @@ func (a *App) GetStatus() MouseStatus {
 
 func (a *App) ConnectMouse() MouseStatus {
 	return a.blue.Connect()
-}
-
-func (a *App) Unlock(password string) CommandResult {
-	return a.blue.SendCommand("UNLOCK " + strings.TrimSpace(password))
-}
-
-func (a *App) Lock() CommandResult {
-	return a.blue.SendCommand("LOCK")
-}
-
-func (a *App) ChangePassword(newPassword string) CommandResult {
-	return a.blue.SendCommand("SETPASS " + strings.TrimSpace(newPassword))
 }
 
 func (a *App) ApplySettings(s SettingsPayload) CommandResult {

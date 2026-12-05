@@ -23,7 +23,6 @@ static MouseConfig cfg;
 enum class RunMode { Idle, StreamSerial, BleHid };
 static RunMode runMode = RunMode::BleHid;
 
-static bool bleUnlocked = false;
 static bool bleDebug = false;
 static uint8_t cachedId1 = 0;
 static uint8_t cachedId2 = 0;
@@ -53,7 +52,7 @@ static bool isSafeBidirectionalGpio(int pin) {
 
 static void publishBleState(bool notifyClient = true) {
   char json[200];
-  cfg.toJson(json, sizeof(json), bleUnlocked, cachedId1, cachedId2, cachedSqual);
+  cfg.toJson(json, sizeof(json), cachedId1, cachedId2, cachedSqual);
   bleMouse.publishConfigState(json, notifyClient);
 }
 
@@ -98,9 +97,8 @@ static void printHelp() {
   Serial.printf("Sensor: SCLK=GPIO%d SDIO=GPIO%d | Buttons L=%d R=%d M=%d | Wheel A=%d B=%d\n",
                 sensor.sclkPin(), sensor.sdioPin(),
                 PIN_BTN_LEFT, PIN_BTN_RIGHT, PIN_BTN_MIDDLE, PIN_WHEEL_A, PIN_WHEEL_B);
-  Serial.printf("BLE: %s (cfg=%s) | Mode: %s | ix=%d iy=%d sw=%d iw=%d sc=%.2f cpi=%u wd=%u pm=%u bm=%u ns=%d\n",
+  Serial.printf("BLE: %s | Mode: %s | ix=%d iy=%d sw=%d iw=%d sc=%.2f cpi=%u wd=%u pm=%u bm=%u ns=%d\n",
                 bleMouse.isConnected() ? "CONNECTED" : "advertising",
-                bleUnlocked ? "UNLOCKED" : "locked",
                 runMode == RunMode::BleHid         ? "ble"
                 : runMode == RunMode::StreamSerial ? "stream"
                                                    : "idle/Hi-Z",
@@ -116,7 +114,6 @@ static void printHelp() {
   Serial.println("  scale <f>         - Set sensitivity scale 0.05..5.0 (saved to NVS)");
   Serial.println("  wheeldiv <1..4>   - Set encoder transitions per detent (saved to NVS)");
   Serial.println("  cpi <0..6>        - Set PAW3204 CPI index 0..6 (saved to NVS)");
-  Serial.println("  pass <newpass>    - Change mouse BLE config password (4..32 chars)");
   Serial.println("  pins <clk> <dio>  - Set SCLK and SDIO GPIOs (returns to Hi-Z)");
   Serial.println("  sniff [ms]        - Passively watch SCLK/SDIO without driving");
   Serial.println("  probe             - Resync and dump registers 0x00..0x0F");
@@ -266,42 +263,6 @@ static void handleBleConfigCommand(String cmd) {
     return;
   }
 
-  if (cmd == "LOCK") {
-    bleUnlocked = false;
-    publishBleState(true);
-    bleMouse.publishConfigReply("OK:LOCKED", true);
-    return;
-  }
-
-  if (cmd.startsWith("UNLOCK ")) {
-    String pw = cmd.substring(7);
-    if (cfg.verifyPassword(pw.c_str())) {
-      bleUnlocked = true;
-      publishBleState(true);
-      bleMouse.publishConfigReply("OK:UNLOCKED", true);
-    } else {
-      bleUnlocked = false;
-      publishBleState(true);
-      bleMouse.publishConfigReply("ERR:BAD_PASSWORD", true);
-    }
-    return;
-  }
-
-  if (!bleUnlocked) {
-    bleMouse.publishConfigReply("ERR:LOCKED", true);
-    return;
-  }
-
-  if (cmd.startsWith("SETPASS ")) {
-    String nextPw = cmd.substring(8);
-    if (cfg.setPassword(nextPw.c_str())) {
-      bleMouse.publishConfigReply("OK:PASS_UPDATED", true);
-    } else {
-      bleMouse.publishConfigReply("ERR:INVALID_PASS_LEN", true);
-    }
-    return;
-  }
-
   if (cmd == "RESET") {
     cfg.resetDefaults();
     remX = remY = 0.0f;
@@ -419,13 +380,6 @@ static void handleCommand(String line) {
     } else {
       Serial.println("Usage: cpi <0..6>");
     }
-  } else if (line.startsWith("pass ")) {
-    String pw = line.substring(5);
-    if (cfg.setPassword(pw.c_str())) {
-      Serial.println("Password updated in NVS.");
-    } else {
-      Serial.println("Usage: pass <4..32 chars>");
-    }
   } else if (line == "probe") {
     runProbe();
   } else if (line == "nosleep") {
@@ -527,7 +481,6 @@ void loop() {
   bool connected = bleMouse.isConnected();
   if (connected != lastBleConnected) {
     lastBleConnected = connected;
-    bleUnlocked = false;  // Always re-lock config on connect/disconnect
     accX = accY = accWheel = 0;
     remX = remY = 0.0f;
     lastButtons = inputs.updateButtons();

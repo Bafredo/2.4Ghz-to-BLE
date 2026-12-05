@@ -6,10 +6,6 @@ export function ApplySettings(arg1) {
   return window['go']['main']['App']['ApplySettings'](arg1);
 }
 
-export function ChangePassword(arg1) {
-  return window['go']['main']['App']['ChangePassword'](arg1);
-}
-
 export function ConnectMouse() {
   return window['go']['main']['App']['ConnectMouse']();
 }
@@ -18,18 +14,10 @@ export function GetStatus() {
   return window['go']['main']['App']['GetStatus']();
 }
 
-export function Lock() {
-  return window['go']['main']['App']['Lock']();
-}
-
 export function RefreshSensor() {
   return window['go']['main']['App']['RefreshSensor']();
 }
 
 export function ResetDefaults() {
   return window['go']['main']['App']['ResetDefaults']();
-}
-
-export function Unlock(arg1) {
-  return window['go']['main']['App']['Unlock'](arg1);
 }

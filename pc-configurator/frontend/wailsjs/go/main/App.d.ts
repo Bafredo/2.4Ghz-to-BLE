@@ -4,16 +4,10 @@ import {main} from '../models';
 
 export function ApplySettings(arg1:main.SettingsPayload):Promise<main.CommandResult>;
 
-export function ChangePassword(arg1:string):Promise<main.CommandResult>;
-
 export function ConnectMouse():Promise<main.MouseStatus>;
 
 export function GetStatus():Promise<main.MouseStatus>;
 
-export function Lock():Promise<main.CommandResult>;
-
 export function RefreshSensor():Promise<main.CommandResult>;
 
 export function ResetDefaults():Promise<main.CommandResult>;
-
-export function Unlock(arg1:string):Promise<main.CommandResult>;

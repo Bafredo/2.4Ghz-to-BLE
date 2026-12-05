@@ -1,7 +1,6 @@
 export namespace main {
 	
 	export class MouseState {
-	    locked: boolean;
 	    id: string;
 	    squal: number;
 	    ix: number;
@@ -21,7 +20,6 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.locked = source["locked"];
 	        this.id = source["id"];
 	        this.squal = source["squal"];
 	        this.ix = source["ix"];

@@ -2,9 +2,6 @@ import './style.css';
 import {
   GetStatus,
   ConnectMouse,
-  Unlock,
-  Lock,
-  ChangePassword,
   ApplySettings,
   ResetDefaults,
   RefreshSensor,
@@ -31,20 +28,6 @@ document.querySelector('#app').innerHTML = `
         <span class="badge" id="connBadge">Checking...</span>
         <button class="secondary" id="connectBtn">Connect</button>
         <button class="secondary" id="refreshBtn">Refresh</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Mouse Password Lock</h2>
-      <div class="row">
-        <span class="badge" id="lockBadge">Locked</span>
-        <input type="password" id="passwordInput" placeholder="Mouse password (default: ka9mouse)" />
-        <button id="unlockBtn">Unlock</button>
-        <button class="secondary" id="lockBtn">Lock</button>
-      </div>
-      <div class="row" id="changePassRow" style="margin-top: 10px; display: none;">
-        <input type="password" id="newPassInput" placeholder="New password (4-32 chars)" />
-        <button class="secondary" id="changePassBtn">Change Password</button>
       </div>
     </div>
 
@@ -126,7 +109,6 @@ function setControlsEnabled(enabled) {
 
 function renderStatus(status) {
   const connBadge = el('connBadge');
-  const lockBadge = el('lockBadge');
   const meta = el('deviceMeta');
 
   if (!status.found) {
@@ -158,13 +140,6 @@ function renderStatus(status) {
   const s = status.state;
   meta.textContent = `${status.name} (${status.address}) | Sensor ID ${s.id} | SQUAL ${s.squal}`;
 
-  const unlocked = !s.locked;
-  lockBadge.textContent = unlocked ? 'Unlocked' : 'Locked';
-  lockBadge.className = `badge ${unlocked ? 'ok' : 'warn'}`;
-  el('unlockBtn').disabled = unlocked;
-  el('lockBtn').disabled = !unlocked;
-  el('changePassRow').style.display = unlocked ? 'flex' : 'none';
-
   el('swapXY').checked = !!s.sw;
   el('invertX').checked = !!s.ix;
   el('invertY').checked = !!s.iy;
@@ -179,7 +154,7 @@ function renderStatus(status) {
   el('bleIntervalMs').value = String(s.bm);
   el('bleVal').textContent = `${s.bm} ms`;
 
-  setControlsEnabled(unlocked);
+  setControlsEnabled(true);
 }
 
 async function refreshAll() {
@@ -210,32 +185,6 @@ el('connectBtn').addEventListener('click', async () => {
 
 el('refreshBtn').addEventListener('click', async () => {
   const res = await RefreshSensor();
-  renderStatus(res.status);
-  setToast(res.reply, res.ok ? 'ok' : 'err');
-});
-
-el('unlockBtn').addEventListener('click', async () => {
-  const pw = el('passwordInput').value;
-  if (!pw) {
-    setToast('Enter mouse password', 'err');
-    return;
-  }
-  const res = await Unlock(pw);
-  renderStatus(res.status);
-  setToast(res.reply, res.ok ? 'ok' : 'err');
-});
-
-el('lockBtn').addEventListener('click', async () => {
-  const res = await Lock();
-  el('passwordInput').value = '';
-  renderStatus(res.status);
-  setToast(res.reply, res.ok ? 'ok' : 'err');
-});
-
-el('changePassBtn').addEventListener('click', async () => {
-  const nextPw = el('newPassInput').value;
-  const res = await ChangePassword(nextPw);
-  if (res.ok) el('newPassInput').value = '';
   renderStatus(res.status);
   setToast(res.reply, res.ok ? 'ok' : 'err');
 });

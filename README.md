@@ -198,13 +198,11 @@ Connect at `115200` baud (`LF` line endings):
 
 A desktop app built with **Wails v2** (`Go` + `BlueZ D-Bus` + HTML/JS) lets you configure all mouse parameters over Bluetooth without USB:
 - **GATT Service:** `7b3e0001-8c4a-4b1e-9d2f-4b9a8e1c0001` (State `...0002`, Command `...0003`, Reply `...0004`)
-- **Password Lock:** Changes require unlocking with the mouse password (default: `ka9mouse`; auto-locks on BLE disconnect; changeable once unlocked).
-- **Persistent Storage:** All settings (`swapXY`, `invertX`, `invertY`, `invertWheel`, `motionScale`, `cpiIndex`, `wheelDiv`, `pollMs`, `bleIntervalMs`, `noSleep`, and password) are saved in ESP32 NVS (`Preferences`).
+- **Persistent Storage:** All settings (`swapXY`, `invertX`, `invertY`, `invertWheel`, `motionScale`, `cpiIndex`, `wheelDiv`, `pollMs`, `bleIntervalMs`, and `noSleep`) are saved in ESP32 NVS (`Preferences`).
 
-Run the prebuilt binary or rebuild from `pc-configurator/`:
+Run, rebuild, or install the GNOME Settings / app launcher entry from `pc-configurator/`:
 ```bash
 cd pc-configurator
-./build/bin/pc-configurator
-# or rebuild:
 wails build -tags webkit2_41
+./install-desktop.sh
 ```
