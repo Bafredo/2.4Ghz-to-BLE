@@ -18,6 +18,9 @@ struct MouseConfig {
   uint8_t pollMs = 3;         // 1..20 ms sensor poll period
   uint8_t bleIntervalMs = 12; // 5..50 ms BLE HID flush interval
   bool noSleep = true;        // true => 0x05=0xA0, false => 0x05=0xB8
+  char deviceName[25] = "KA9 BLE Mouse";
+
+  static constexpr const char* DEFAULT_NAME = "KA9 BLE Mouse";
 
   void load() {
     Preferences prefs;
@@ -32,7 +35,14 @@ struct MouseConfig {
     pollMs = constrain(prefs.getUChar("pm", 3), 1, 20);
     bleIntervalMs = constrain(prefs.getUChar("bm", 12), 5, 50);
     noSleep = prefs.getBool("ns", true);
+
+    String name = prefs.getString("name", DEFAULT_NAME);
     prefs.end();
+
+    if (!isValidName(name.c_str())) {
+      name = DEFAULT_NAME;
+    }
+    strlcpy(deviceName, name.c_str(), sizeof(deviceName));
   }
 
   void save() const {
@@ -48,6 +58,7 @@ struct MouseConfig {
     prefs.putUChar("pm", pollMs);
     prefs.putUChar("bm", bleIntervalMs);
     prefs.putBool("ns", noSleep);
+    prefs.putString("name", deviceName);
     prefs.end();
   }
 
@@ -62,15 +73,36 @@ struct MouseConfig {
     pollMs = 3;
     bleIntervalMs = 12;
     noSleep = true;
+    strlcpy(deviceName, DEFAULT_NAME, sizeof(deviceName));
     save();
+  }
+
+  static bool isValidName(const char* name) {
+    if (name == nullptr) return false;
+    size_t len = strlen(name);
+    if (len < 1 || len > 24) return false;
+    for (size_t i = 0; i < len; ++i) {
+      char c = name[i];
+      if (c < 0x20 || c > 0x7E || c == '"' || c == '\\' || c == ',') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool setDeviceName(const char* nextName) {
+    if (!isValidName(nextName)) return false;
+    strlcpy(deviceName, nextName, sizeof(deviceName));
+    save();
+    return true;
   }
 
   void toJson(char* buf, size_t len, uint8_t id1, uint8_t id2, uint8_t squal) const {
     snprintf(buf, len,
-             "{\"id\":\"%02X:%02X\",\"squal\":%u,"
+             "{\"name\":\"%s\",\"id\":\"%02X:%02X\",\"squal\":%u,"
              "\"ix\":%d,\"iy\":%d,\"sw\":%d,\"iw\":%d,\"sc\":%.2f,"
              "\"cpi\":%u,\"wd\":%u,\"pm\":%u,\"bm\":%u,\"ns\":%d}",
-             id1, id2, squal,
+             deviceName, id1, id2, squal,
              invertX ? 1 : 0, invertY ? 1 : 0, swapXY ? 1 : 0, invertWheel ? 1 : 0,
              motionScale, cpiIndex, wheelDiv, pollMs, bleIntervalMs, noSleep ? 1 : 0);
   }

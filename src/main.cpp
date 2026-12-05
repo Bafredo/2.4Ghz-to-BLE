@@ -50,6 +50,8 @@ static bool isSafeBidirectionalGpio(int pin) {
   return true;
 }
 
+static bool pendingReboot = false;
+
 static void publishBleState(bool notifyClient = true) {
   char json[200];
   cfg.toJson(json, sizeof(json), cachedId1, cachedId2, cachedSqual);
@@ -114,6 +116,7 @@ static void printHelp() {
   Serial.println("  scale <f>         - Set sensitivity scale 0.05..5.0 (saved to NVS)");
   Serial.println("  wheeldiv <1..4>   - Set encoder transitions per detent (saved to NVS)");
   Serial.println("  cpi <0..6>        - Set PAW3204 CPI index 0..6 (saved to NVS)");
+  Serial.println("  name <bt_name>    - Set Bluetooth name (1..24 chars) and reboot");
   Serial.println("  pins <clk> <dio>  - Set SCLK and SDIO GPIOs (returns to Hi-Z)");
   Serial.println("  sniff [ms]        - Passively watch SCLK/SDIO without driving");
   Serial.println("  probe             - Resync and dump registers 0x00..0x0F");
@@ -244,6 +247,11 @@ static bool applyKvSetting(const String& key, const String& val) {
     cfg.bleIntervalMs = static_cast<uint8_t>(constrain(val.toInt(), 5, 50));
   } else if (key == "ns") {
     cfg.noSleep = (val.toInt() != 0);
+  } else if (key == "name") {
+    if (strcmp(cfg.deviceName, val.c_str()) != 0) {
+      if (!cfg.setDeviceName(val.c_str())) return false;
+      pendingReboot = true;
+    }
   } else {
     return false;
   }
@@ -293,7 +301,13 @@ static void handleBleConfigCommand(String cmd) {
     if (applied > 0) {
       cfg.save();
       applyConfigToHardware(false);
-      bleMouse.publishConfigReply("OK:SAVED", true);
+      if (pendingReboot) {
+        bleMouse.publishConfigReply("OK:NAME_SAVED_REBOOTING", true);
+        delay(350);
+        ESP.restart();
+      } else {
+        bleMouse.publishConfigReply("OK:SAVED", true);
+      }
     } else {
       bleMouse.publishConfigReply("ERR:NO_VALID_KEYS", true);
     }
@@ -380,6 +394,16 @@ static void handleCommand(String line) {
     } else {
       Serial.println("Usage: cpi <0..6>");
     }
+  } else if (line.startsWith("name ")) {
+    String nextName = line.substring(5);
+    nextName.trim();
+    if (cfg.setDeviceName(nextName.c_str())) {
+      Serial.printf("Bluetooth name saved: '%s'. Rebooting...\n", cfg.deviceName);
+      delay(250);
+      ESP.restart();
+    } else {
+      Serial.println("Invalid name (1..24 printable chars, no quotes/commas).");
+    }
   } else if (line == "probe") {
     runProbe();
   } else if (line == "nosleep") {
@@ -455,7 +479,7 @@ void setup() {
   Serial.begin(115200);
   delay(300);
 
-  bleMouse.begin();
+  bleMouse.begin(cfg.deviceName);
   initSensorForTracking();
   printHelp();
 }

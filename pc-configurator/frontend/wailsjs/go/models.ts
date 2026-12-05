@@ -1,6 +1,7 @@
 export namespace main {
 	
 	export class MouseState {
+	    name: string;
 	    id: string;
 	    squal: number;
 	    ix: number;
@@ -20,6 +21,7 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
 	        this.id = source["id"];
 	        this.squal = source["squal"];
 	        this.ix = source["ix"];
@@ -113,6 +115,7 @@ export namespace main {
 	
 	
 	export class SettingsPayload {
+	    deviceName: string;
 	    invertX: boolean;
 	    invertY: boolean;
 	    swapXY: boolean;
@@ -130,6 +133,7 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.deviceName = source["deviceName"];
 	        this.invertX = source["invertX"];
 	        this.invertY = source["invertY"];
 	        this.swapXY = source["swapXY"];

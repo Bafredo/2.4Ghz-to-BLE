@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 type SettingsPayload struct {
+	DeviceName    string  `json:"deviceName"`
 	InvertX       bool    `json:"invertX"`
 	InvertY       bool    `json:"invertY"`
 	SwapXY        bool    `json:"swapXY"`
@@ -49,8 +51,13 @@ func (a *App) ApplySettings(s SettingsPayload) CommandResult {
 		}
 		return 0
 	}
+	namePart := ""
+	trimmedName := strings.TrimSpace(s.DeviceName)
+	if trimmedName != "" {
+		namePart = fmt.Sprintf(",name=%s", trimmedName)
+	}
 	cmd := fmt.Sprintf(
-		"SET ix=%d,iy=%d,sw=%d,iw=%d,sc=%.2f,cpi=%d,wd=%d,pm=%d,bm=%d,ns=%d",
+		"SET ix=%d,iy=%d,sw=%d,iw=%d,sc=%.2f,cpi=%d,wd=%d,pm=%d,bm=%d,ns=%d%s",
 		boolInt(s.InvertX),
 		boolInt(s.InvertY),
 		boolInt(s.SwapXY),
@@ -61,6 +68,7 @@ func (a *App) ApplySettings(s SettingsPayload) CommandResult {
 		s.PollMs,
 		s.BleIntervalMs,
 		boolInt(s.NoSleep),
+		namePart,
 	)
 	return a.blue.SendCommand(cmd)
 }

@@ -43,6 +43,10 @@ document.querySelector('#app').innerHTML = `
       <div class="card">
         <h2>Tracking &amp; Power</h2>
         <div class="field">
+          <label for="deviceName"><span>Bluetooth Name (reboots on change)</span></label>
+          <input type="text" id="deviceName" maxlength="24" placeholder="KA9 BLE Mouse" />
+        </div>
+        <div class="field">
           <label for="cpiIndex"><span>Sensor CPI</span></label>
           <select id="cpiIndex">
             ${CPI_OPTIONS.map((o) => `<option value="${o.idx}">${o.label}</option>`).join('')}
@@ -97,7 +101,7 @@ function setToast(msg, kind = '') {
 
 function setControlsEnabled(enabled) {
   const ids = [
-    'swapXY', 'invertX', 'invertY', 'invertWheel',
+    'deviceName', 'swapXY', 'invertX', 'invertY', 'invertWheel',
     'cpiIndex', 'motionScale', 'noSleep',
     'wheelDiv', 'pollMs', 'bleIntervalMs',
     'applyBtn', 'resetBtn',
@@ -140,6 +144,7 @@ function renderStatus(status) {
   const s = status.state;
   meta.textContent = `${status.name} (${status.address}) | Sensor ID ${s.id} | SQUAL ${s.squal}`;
 
+  el('deviceName').value = s.name || status.name || 'KA9 BLE Mouse';
   el('swapXY').checked = !!s.sw;
   el('invertX').checked = !!s.ix;
   el('invertY').checked = !!s.iy;
@@ -191,6 +196,7 @@ el('refreshBtn').addEventListener('click', async () => {
 
 el('applyBtn').addEventListener('click', async () => {
   const payload = {
+    deviceName: el('deviceName').value.trim(),
     invertX: el('invertX').checked,
     invertY: el('invertY').checked,
     swapXY: el('swapXY').checked,

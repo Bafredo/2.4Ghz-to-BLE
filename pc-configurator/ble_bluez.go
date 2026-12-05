@@ -19,6 +19,7 @@ const (
 )
 
 type MouseState struct {
+	DeviceName    string  `json:"name"`
 	SensorID      string  `json:"id"`
 	Squal         uint8   `json:"squal"`
 	InvertX       int     `json:"ix"`

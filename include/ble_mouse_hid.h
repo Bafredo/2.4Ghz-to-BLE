@@ -23,12 +23,15 @@ public:
   static constexpr const char* CFG_CMD_UUID     = "7b3e0003-8c4a-4b1e-9d2f-4b9a8e1c0001";
   static constexpr const char* CFG_REPLY_UUID   = "7b3e0004-8c4a-4b1e-9d2f-4b9a8e1c0001";
 
-  explicit BleMouseHid(const char* deviceName = "KA9 BLE Mouse")
-      : deviceName_(deviceName) {}
+  explicit BleMouseHid(const char* defaultName = "KA9 BLE Mouse")
+      : deviceName_(defaultName) {}
 
-  void begin() {
+  void begin(const char* overrideName = nullptr) {
     if (started_) return;
     started_ = true;
+    if (overrideName != nullptr && overrideName[0] != '\0') {
+      deviceName_ = overrideName;
+    }
 
     BLEDevice::init(deviceName_);
     BLEServer* server = BLEDevice::createServer();
