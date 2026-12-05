@@ -64,9 +64,19 @@ class Ka9MouseToggle extends QuickSettings.QuickMenuToggle {
             'org.bluez.Device1',
             Gio.DBusSignalFlags.NONE,
             (_conn, _sender, path) => {
-                if (this._devicePath && path === this._devicePath)
+                if (!this._devicePath || path === this._devicePath)
                     this.refreshStatus();
             }
+        );
+
+        this._ifaceAddedId = Gio.DBus.system.signal_subscribe(
+            'org.bluez',
+            'org.freedesktop.DBus.ObjectManager',
+            'InterfacesAdded',
+            '/',
+            null,
+            Gio.DBusSignalFlags.NONE,
+            () => this.refreshStatus()
         );
 
         this.refreshStatus();
@@ -128,7 +138,7 @@ class Ka9MouseToggle extends QuickSettings.QuickMenuToggle {
             (_conn, res) => {
                 try {
                     const reply = Gio.DBus.system.call_finish(res);
-                    const [objects] = reply.deepUnpack();
+                    const [objects] = reply.recursiveUnpack();
                     this._applyBluezObjects(objects);
                 } catch (_e) {
                     this._setNotFound();
@@ -162,9 +172,11 @@ class Ka9MouseToggle extends QuickSettings.QuickMenuToggle {
         this._devicePath = foundPath;
         this._connected = Boolean(foundProps['Connected']);
         this._address = String(foundProps['Address'] ?? '');
+        const devName = String(foundProps['Name'] ?? DEVICE_NAME);
 
         this.checked = this._connected;
-        this.subtitle = this._connected ? 'Connected' : 'Disconnected';
+        this.subtitle = this._connected ? `${devName} • Connected` : `${devName} • Disconnected`;
+        this.menu.setHeader('input-mouse-symbolic', devName, this._address || 'Bluetooth Optical Mouse');
         this._statusItem.label.text = this._connected
             ? `Status: Connected (${this._address})`
             : `Status: Disconnected (${this._address})`;
@@ -187,6 +199,10 @@ class Ka9MouseToggle extends QuickSettings.QuickMenuToggle {
         if (this._dbusSignalId) {
             Gio.DBus.system.signal_unsubscribe(this._dbusSignalId);
             this._dbusSignalId = 0;
+        }
+        if (this._ifaceAddedId) {
+            Gio.DBus.system.signal_unsubscribe(this._ifaceAddedId);
+            this._ifaceAddedId = 0;
         }
         super.destroy();
     }
