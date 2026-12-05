@@ -1,13 +1,22 @@
 #include <Arduino.h>
 #include "ble_mouse_hid.h"
 #include "ka8_sensor.h"
+#include "mouse_inputs.h"
 
-// Default pins for ESP32-WROOM DevKit / LOLIN32 Lite (change via serial: `pins <sclk> <sdio>`).
+// Default pins for ESP32-WROOM DevKit / LOLIN32 Lite (change sensor pins via `pins <sclk> <sdio>`).
 static constexpr int DEFAULT_SCLK_PIN = 18;
 static constexpr int DEFAULT_SDIO_PIN = 19;
 
+// Active-low switches & quadrature scroll wheel (common/ground leads -> GND).
+static constexpr int PIN_BTN_LEFT = 25;
+static constexpr int PIN_BTN_RIGHT = 26;
+static constexpr int PIN_BTN_MIDDLE = 27;
+static constexpr int PIN_WHEEL_A = 32;
+static constexpr int PIN_WHEEL_B = 33;
+
 static Ka8Sensor sensor(DEFAULT_SCLK_PIN, DEFAULT_SDIO_PIN);
 static BleMouseHid bleMouse("KA9 BLE Mouse");
+static MouseInputs inputs(PIN_BTN_LEFT, PIN_BTN_RIGHT, PIN_BTN_MIDDLE, PIN_WHEEL_A, PIN_WHEEL_B);
 
 enum class RunMode { Idle, StreamSerial, BleHid };
 static RunMode runMode = RunMode::BleHid;
@@ -15,12 +24,15 @@ static RunMode runMode = RunMode::BleHid;
 static bool invertX = false;
 static bool invertY = false;
 static bool swapXY = true;
+static bool invertWheel = false;
 static bool bleDebug = false;
 static float motionScale = 1.0f;
 
 static bool lastBleConnected = false;
+static uint8_t lastButtons = 0;
 static long accX = 0;
 static long accY = 0;
+static long accWheel = 0;
 static float remX = 0.0f;
 static float remY = 0.0f;
 static uint32_t lastBleSendMs = 0;
@@ -54,21 +66,24 @@ static bool initSensorForTracking() {
 static void printHelp() {
   Serial.println();
   Serial.println("=== KA9 BLE Optical Mouse (ESP32) ===");
-  Serial.printf("Pins: SCLK=GPIO%d, SDIO=GPIO%d | BLE: %s | Mode: %s\n",
+  Serial.printf("Sensor: SCLK=GPIO%d SDIO=GPIO19(cur=%d) | Buttons L=%d R=%d M=%d | Wheel A=%d B=%d\n",
                 sensor.sclkPin(), sensor.sdioPin(),
+                PIN_BTN_LEFT, PIN_BTN_RIGHT, PIN_BTN_MIDDLE, PIN_WHEEL_A, PIN_WHEEL_B);
+  Serial.printf("BLE: %s | Mode: %s | Axes: invertX=%d invertY=%d swapXY=%d invertW=%d scale=%.2f wheeldiv=%d bledbg=%d\n",
                 bleMouse.isConnected() ? "CONNECTED" : "advertising",
                 runMode == RunMode::BleHid         ? "ble"
                 : runMode == RunMode::StreamSerial ? "stream"
-                                                   : "idle/Hi-Z");
-  Serial.printf("Axes: invertX=%d invertY=%d swapXY=%d scale=%.2f bledbg=%d\n",
-                invertX, invertY, swapXY, motionScale, bleDebug);
+                                                   : "idle/Hi-Z",
+                invertX, invertY, swapXY, invertWheel, motionScale, inputs.stepsPerDetent(), bleDebug);
   Serial.println("Commands:");
   Serial.println("  help              - Show this help");
   Serial.println("  ble on / ble off  - Enable/disable BLE HID mouse polling");
-  Serial.println("  bledbg            - Toggle printing BLE deltas over Serial");
-  Serial.println("  invert x|y        - Toggle X or Y axis inversion");
+  Serial.println("  bledbg            - Toggle printing BLE deltas/buttons/wheel over Serial");
+  Serial.println("  inputs            - Print raw button and scroll encoder pin states");
+  Serial.println("  invert x|y|w      - Toggle X, Y, or Wheel inversion");
   Serial.println("  swap              - Toggle X/Y axis swap");
   Serial.println("  scale <f>         - Set sensitivity scale (e.g. `scale 0.5`)");
+  Serial.println("  wheeldiv <1..4>   - Set encoder transitions per scroll detent (default 2)");
   Serial.println("  cpi <0..6>        - Set PAW3204 CPI index (0=400..4=1000..6=1600)");
   Serial.println("  pins <clk> <dio>  - Set SCLK and SDIO GPIOs (returns to Hi-Z)");
   Serial.println("  sniff [ms]        - Passively watch SCLK/SDIO without driving");
@@ -76,7 +91,7 @@ static void printHelp() {
   Serial.println("  idcheck [n]       - Read ID/status/mode/squal N times");
   Serial.println("  nosleep           - Write 0x05=0xA8 (disable sleep) and verify");
   Serial.println("  read <hex>        - Read single register (e.g. `read 0x00`)");
-  Serial.println("  stream            - Poll and print deltas over Serial");
+  Serial.println("  stream            - Poll and print deltas/buttons/wheel over Serial");
   Serial.println("  stop / hiz        - Stop polling and release bus to Hi-Z");
   Serial.println();
 }
@@ -155,9 +170,7 @@ static void transformDeltas(int8_t rawDx, int8_t rawDy, int& outDx, int& outDy) 
   outDy = dy;
 }
 
-static void flushBleMotion() {
-  if (accX == 0 && accY == 0) return;
-
+static void flushBleReport(uint8_t buttons, bool forceSend) {
   remX += static_cast<float>(accX) * motionScale;
   remY += static_cast<float>(accY) * motionScale;
   accX = 0;
@@ -165,16 +178,18 @@ static void flushBleMotion() {
 
   long sendX = static_cast<long>(truncf(remX));
   long sendY = static_cast<long>(truncf(remY));
-  if (sendX == 0 && sendY == 0) return;
+  if (!forceSend && sendX == 0 && sendY == 0 && accWheel == 0) return;
 
   int8_t pktX = static_cast<int8_t>(constrain(sendX, -127L, 127L));
   int8_t pktY = static_cast<int8_t>(constrain(sendY, -127L, 127L));
+  int8_t pktW = static_cast<int8_t>(constrain(accWheel, -127L, 127L));
   remX -= static_cast<float>(pktX);
   remY -= static_cast<float>(pktY);
+  accWheel -= pktW;
 
-  bleMouse.sendMove(pktX, pktY);
+  bleMouse.sendMove(pktX, pktY, buttons, pktW);
   if (bleDebug) {
-    Serial.printf("BLE tx: dx=%4d dy=%4d\n", pktX, pktY);
+    Serial.printf("BLE tx: btn=0x%02X dx=%4d dy=%4d wheel=%4d\n", buttons, pktX, pktY, pktW);
   }
 }
 
@@ -184,12 +199,14 @@ static void handleCommand(String line) {
 
   if (line == "help") {
     printHelp();
+  } else if (line == "inputs") {
+    inputs.printRawState();
   } else if (line == "hiz" || line == "stop") {
     runMode = RunMode::Idle;
     sensor.release();
     Serial.println("Stopped; bus released to Hi-Z (INPUT).");
   } else if (line == "ble on") {
-    accX = accY = 0;
+    accX = accY = accWheel = 0;
     remX = remY = 0.0f;
     initSensorForTracking();
     runMode = RunMode::BleHid;
@@ -207,6 +224,9 @@ static void handleCommand(String line) {
   } else if (line == "invert y") {
     invertY = !invertY;
     Serial.printf("invertY=%d\n", invertY);
+  } else if (line == "invert w" || line == "invert wheel") {
+    invertWheel = !invertWheel;
+    Serial.printf("invertWheel=%d\n", invertWheel);
   } else if (line == "swap") {
     swapXY = !swapXY;
     Serial.printf("swapXY=%d\n", swapXY);
@@ -218,6 +238,14 @@ static void handleCommand(String line) {
       Serial.printf("motionScale=%.2f\n", motionScale);
     } else {
       Serial.println("Usage: scale <0.05..5.0>");
+    }
+  } else if (line.startsWith("wheeldiv ")) {
+    int div = line.substring(9).toInt();
+    if (div >= 1 && div <= 4) {
+      inputs.setStepsPerDetent(static_cast<int8_t>(div));
+      Serial.printf("wheeldiv=%d\n", inputs.stepsPerDetent());
+    } else {
+      Serial.println("Usage: wheeldiv <1..4>");
     }
   } else if (line.startsWith("cpi ")) {
     int idx = line.substring(4).toInt();
@@ -252,7 +280,7 @@ static void handleCommand(String line) {
     totalY = 0;
     initSensorForTracking();
     runMode = RunMode::StreamSerial;
-    Serial.println("Streaming motion over Serial (send `stop` to halt)...");
+    Serial.println("Streaming motion/buttons/wheel over Serial (send `stop` to halt)...");
   } else if (line.startsWith("sniff")) {
     uint32_t ms = 2000;
     int space = line.indexOf(' ');
@@ -295,6 +323,9 @@ void setup() {
   digitalWrite(LED_BUILTIN, HIGH);
 #endif
 
+  inputs.begin();
+  lastButtons = inputs.updateButtons();
+
   Serial.begin(115200);
   delay(300);
 
@@ -319,24 +350,34 @@ void loop() {
   bool connected = bleMouse.isConnected();
   if (connected != lastBleConnected) {
     lastBleConnected = connected;
-    accX = accY = 0;
+    accX = accY = accWheel = 0;
     remX = remY = 0.0f;
+    lastButtons = inputs.updateButtons();
     Serial.printf("BLE %s\n", connected ? "connected to host!" : "disconnected, advertising...");
     if (connected && runMode == RunMode::BleHid) {
       initSensorForTracking();
     }
   }
 
+  uint8_t buttons = inputs.updateButtons();
+  int8_t wheel = inputs.takeWheelDetents();
+  if (invertWheel) wheel = static_cast<int8_t>(-wheel);
+
   if (runMode == RunMode::StreamSerial) {
     Ka8Sensor::MotionSample m = sensor.readMotion();
-    if (m.valid() && m.moved()) {
+    bool moved = m.valid() && m.moved();
+    bool btnChanged = (buttons != lastButtons);
+    if (moved || btnChanged || wheel != 0) {
       int dx = 0;
       int dy = 0;
-      transformDeltas(m.dx, m.dy, dx, dy);
-      totalX += dx;
-      totalY += dy;
-      Serial.printf("status=0x%02X dx=%4d dy=%4d | total=(%ld, %ld)\n",
-                    m.status, dx, dy, totalX, totalY);
+      if (moved) {
+        transformDeltas(m.dx, m.dy, dx, dy);
+        totalX += dx;
+        totalY += dy;
+      }
+      lastButtons = buttons;
+      Serial.printf("btn=0x%02X wheel=%3d | status=0x%02X dx=%4d dy=%4d | total=(%ld, %ld)\n",
+                    buttons, wheel, m.status, dx, dy, totalX, totalY);
     }
     delay(4);
   } else if (runMode == RunMode::BleHid) {
@@ -349,14 +390,18 @@ void loop() {
         accX += dx;
         accY += dy;
       }
+      accWheel += wheel;
 
+      bool btnChanged = (buttons != lastButtons);
       uint32_t now = millis();
-      if (now - lastBleSendMs >= 12 || abs(accX) >= 100 || abs(accY) >= 100) {
+      if (btnChanged || now - lastBleSendMs >= 12 || abs(accX) >= 100 || abs(accY) >= 100) {
+        lastButtons = buttons;
         lastBleSendMs = now;
-        flushBleMotion();
+        flushBleReport(buttons, btnChanged);
       }
       delay(3);
     } else {
+      lastButtons = buttons;
       delay(50);
     }
   }
